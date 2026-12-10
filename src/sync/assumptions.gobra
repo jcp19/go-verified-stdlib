@@ -103,7 +103,7 @@ pred semaphoreP(s *uint32)
 
 // semaphoreInv(s) is the payload transferred by one unit of the semaphore s.
 ghost
-requires acc(semaphoreP(s), _)
+requires semaphoreP(s)
 decreases _
 pure func semaphoreInv(s *uint32) pred()
 

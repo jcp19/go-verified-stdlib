@@ -30,7 +30,7 @@ implementation:
 pred (m *Mutex) LockP()
 pred (m *Mutex) UnlockP()
 
-ghost requires acc(m.LockP(), _) decreases _
+ghost requires m.LockP() decreases _
 pure func (m *Mutex) LockInv() pred()
 
 ghost requires inv() && acc(m) && *m == Mutex{}

@@ -220,10 +220,10 @@ pred (m *Mutex) UnlockP() {
 }
 
 ghost
-requires acc(m.LockP(), _)
+requires m.LockP()
 decreases _
 pure func (m *Mutex) LockInv() pred() {
-	return unfolding acc(m.LockP(), _) in get(m.inv)
+	return unfolding m.LockP() in get(m.inv)
 }
 
 ghost

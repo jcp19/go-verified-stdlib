@@ -1,25 +1,39 @@
 #!/usr/bin/env python3
-"""Parse a Gobra run's output into one row per verification error and say which
-proof action to try first on each.
+"""Parse a Gobra run's output into one row per error and say which proof action
+to try first on each.
 
 Usage:
     triage_errors.py gobra-run.log [--json] [--all]
-    gobra -p ./pkg --noStreamErrors 2>&1 | triage_errors.py
+    <your gobra command> 2>&1 | triage_errors.py
 
-Gobra prints each verification error as
+Gobra logs each error as one line with the position in angle brackets, followed
+by the reason on the next line. This is verbatim from this repository's CI
+(shortened path; the timestamps GitHub Actions adds to every line are stripped
+here, so a raw CI log works too). With --noStreamErrors the same text is printed
+at the end of each package as `\t<file:line:col> message`, without the
+`Error at:` prefix; the position pattern does not depend on the prefix:
 
-    <src/pkg/file.go:191:6> Assert might fail.
-    Assertion forall k int :: ... might not hold.
+    13:31:31.001 [ForkJoinPool-7-worker-4] ERROR viper.gobra.reporting.FileWriterReporter - Error at: <src/internal/bytealg/bytealg.go:240:12> Loop invariant might not be preserved.
+    Assertion NoMatchBefore(qs, qsep, i-n+1) might not hold.
+    13:31:31.049 [thread-3] ERROR viper.gobra.Gobra - Gobra found 1 error.
 
-where the first line names the *obligation* that failed and the following
-line(s) give the *reason* the backend could not discharge it. The two carry
-different information: the obligation picks the action, the reason says whether
-you are looking at a missing fact, a missing resource, or a well-definedness
-side condition. This script classifies both and maps the pair onto a section of
-SKILL.md.
+The first line names the *obligation* that failed; the reason says why the
+backend could not discharge it. The two carry different information: the
+obligation picks the action, the reason says whether you are looking at a
+missing fact, a missing resource, or a well-definedness side condition. This
+script classifies both and maps the pair onto a section of SKILL.md.
 
-Run Gobra with --noStreamErrors so errors arrive grouped per package rather
-than interleaved with progress output.
+Type-check errors have the same outer shape, but the message reads
+`<path>:L:C:error: ...` and is followed by the offending source line. They mean
+nothing was verified; they get their own class.
+
+Each package ends with `Gobra found N error(s)`. The script checks the number of
+errors it parsed against the total of those lines, so a log it cannot read is
+reported as such instead of as a clean run.
+
+Exit status: 0 when the input was understood (including "Gobra found 0 errors");
+2 when it was not, i.e. nothing could be parsed but the log says there were
+errors, or says nothing about Gobra at all.
 """
 
 import argparse
@@ -30,15 +44,43 @@ import sys
 # `<file:line:column> message`, tolerant of any log prefix in front of it.
 POS_RE = re.compile(r"<(?P<file>[^<>\s][^<>]*?):(?P<line>\d+):(?P<col>\d+)>\s*(?P<msg>.*)")
 
-# Lines that are never part of an error's reason text.
+# `file.go:12:5 message`: how errors look in hand-copied excerpts (src/gobra/TOOLCHAIN.md
+# quotes them this way). Used only when the input has no `<file:line:col>` error at all,
+# and only for messages that classify as Gobra errors, so compiler output is not picked up.
+BARE_RE = re.compile(
+    r"^\s*(?P<file>[^\s:<>]+\.(?:go|gobra)):(?P<line>\d+):(?P<col>\d+):?\s+(?P<msg>\S.*)$")
+
+# Wrappers that are not part of a line: the timestamp GitHub Actions puts in front of
+# every log line (a blank line becomes empty once it is gone), and ANSI colour codes.
+CI_TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+# Gobra's own log lines (logback: `13:31:31.044 [thread-3] INFO ...`). A reason block
+# is not followed by a blank line in a verification error, so one of these is what ends it.
+LOG_LINE_RE = re.compile(
+    r"^\d{2}:\d{2}:\d{2}[.,]\d{3}\s+\[[^\]]*\]\s+(?:TRACE|DEBUG|INFO|WARN|ERROR)\b")
+
+# Other lines that are never part of an error's reason text.
 NOISE_RE = re.compile(
     r"^\s*(Gobra\b|Verifying\b|Parsing\b|Type-?check|Progress\b|\[\d|INFO\b|DEBUG\b|WARN\b)",
     re.IGNORECASE,
 )
 
+CARET_RE = re.compile(r"\s*\^\s*")                      # the `^` under a type error's source line
+FOUND_RE = re.compile(r"\bGobra found (\d+) errors?\b")  # per-package summary line
+TC_PREFIX_RE = re.compile(r"^.*?:\d+:\d+:error:\s*")     # `<path>:L:C:error: ` inside a type error
+
+# A reason is one line in practice; the cap bounds the damage if a terminator is missed.
+MAX_REASON_LINES = 6
+
 # Error classes, matched against the first line. Order matters: the first
 # pattern that matches wins, so more specific messages come first.
 ERRORS = [
+    ("typecheck",            r":error:"),
+    # An extension wraps the real error ("Generated implementation proof (T implements I)
+    # failed. Precondition of call to implementation method might not hold"), so it must
+    # come before the plain "Precondition of call ..." pattern, which would match its tail.
+    ("impl_proof",           r"Generated implementation proof"),
     ("assert_by",            r"Assert by might fail"),
     ("assert",               r"Assert might fail"),
     ("refute",               r"Refute statement failed"),
@@ -66,10 +108,9 @@ ERRORS = [
     ("wand_wellformed",      r"Magic wand might not be well-formed"),
     ("wand_package",         r"Packaging wand might fail"),
     ("wand_apply",           r"Applying wand might fail"),
-    ("impl_proof",           r"Generated implementation proof"),
     ("conditional",          r"Conditional statement might fail"),
     ("for_loop",             r"For loop statement might fail"),
-    ("range_expr",           r"(range expression|Length of range expression)"),
+    ("range_expr",           r"(?i:range expression)"),
     ("make_precondition",    r"The provided (length|length to)"),
     ("shift",                r"The shift count"),
     ("uncaught",             r"Encountered an unexpected Viper error"),
@@ -129,6 +170,7 @@ BY_REASON = {
 }
 
 BY_ERROR = {
+    "typecheck":            ("1",   "Gobra's type checker rejected the program, so NOTHING was verified and no proof action applies. Fix the name, type or syntax at this position and re-run; one bad declaration often produces several of these."),
     "assert":               ("3.1", "Decompose the assertion, then walk the failing conjunct up (§3.3)."),
     "assert_by":            ("3.1", "Decompose inside the proof block."),
     "refute":               ("2 Q1", "Expected if you placed this probe deliberately: the state is unreachable or the assertion always holds."),
@@ -173,13 +215,25 @@ def classify(text, table):
     return None
 
 
-def parse(lines):
-    """Return a list of error records, in the order Gobra reported them."""
-    records, cur = [], None
+def clean(raw):
+    """Drop the CI timestamp and colour codes that wrap a log line."""
+    return CI_TS_RE.sub("", ANSI_RE.sub("", raw.rstrip("\r\n")))
+
+
+def parse(lines, pos_re=POS_RE):
+    """Return (records, claimed).
+
+    records: one dict per error, in the order Gobra reported them.
+    claimed: the total of the `Gobra found N error(s)` lines, or None if there are none.
+    """
+    records, cur, claimed = [], None, None
     for raw in lines:
-        line = raw.rstrip("\n")
-        m = POS_RE.search(line)
-        if m:
+        line = clean(raw)
+        found = FOUND_RE.search(line)
+        if found:
+            claimed = (claimed or 0) + int(found.group(1))
+        m = pos_re.search(line)
+        if m and (pos_re is POS_RE or classify(m.group("msg"), ERRORS)):
             if cur:
                 records.append(cur)
             cur = {
@@ -188,21 +242,29 @@ def parse(lines):
                 "col": int(m.group("col")),
                 "message": m.group("msg").strip(),
                 "reason": "",
+                "_lines": 0,
             }
             continue
-        if cur is not None:
-            stripped = line.strip()
-            if not stripped or NOISE_RE.match(line):
-                # Blank line or a log line ends the reason block.
-                records.append(cur)
-                cur = None
-            else:
-                cur["reason"] = (cur["reason"] + " " + stripped).strip()
+        if cur is None:
+            continue
+        if (not line.strip() or NOISE_RE.match(line) or LOG_LINE_RE.match(line)
+                or cur["_lines"] >= MAX_REASON_LINES):
+            # A blank line, one of Gobra's own log lines, or the cap ends the reason block.
+            records.append(cur)
+            cur = None
+        elif not CARET_RE.fullmatch(line):
+            cur["reason"] = (cur["reason"] + " " + line.strip()).strip()
+            cur["_lines"] += 1
     if cur:
         records.append(cur)
 
     for r in records:
-        r["error_kind"] = classify(r["message"], ERRORS) or "unclassified"
+        del r["_lines"]
+        # Gobra's "unexpected Viper error" starts its text on the line after the
+        # position, so the message is empty and the class comes from the next line.
+        r["error_kind"] = classify(r["message"] or r["reason"], ERRORS) or "unclassified"
+        if r["error_kind"] == "typecheck":
+            r["message"] = TC_PREFIX_RE.sub("", r["message"], count=1)
         r["reason_kind"] = classify(r["reason"], REASONS) or "unclassified"
         section, advice = BY_REASON.get(
             r["reason_kind"],
@@ -210,7 +272,7 @@ def parse(lines):
         )
         r["section"] = section
         r["action"] = advice
-    return records
+    return records, claimed
 
 
 def dedupe(records):
@@ -227,6 +289,24 @@ def dedupe(records):
     return out
 
 
+def check_count(parsed, claimed):
+    """Compare the errors parsed with Gobra's own total. Returns (notes, status)."""
+    if claimed is None:
+        if parsed:
+            return [], 0          # an excerpt: no summary line to compare against
+        return (["No Gobra error lines and no `Gobra found N errors` summary in the input: this does "
+                 "not look like (complete) Gobra output. Check that the log is the one Gobra wrote, "
+                 "stderr included."], 2)
+    if parsed == claimed:
+        return ([], 0) if parsed else (["Gobra reports no errors in this input (`Gobra found 0 errors`)."], 0)
+    if parsed == 0:
+        return ([f"Gobra's summary says {claimed} error(s), but none could be parsed: this input is not in "
+                 "the `Error at: <file:line:col> message` shape this script reads. Read the log directly."], 2)
+    return ([f"Gobra's own summary counts {claimed} error(s) but {parsed} were parsed. If fewer were parsed, "
+             "some errors carry no `<file:line:col>` (Gobra prints an error without a source position as a "
+             "bare message) or are in a shape this script does not recognise — check the log."], 0)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -238,9 +318,15 @@ def main():
     try:
         src = open(args.log) if args.log else sys.stdin
         with src:
-            records = parse(src)
+            lines = src.read().splitlines()
     except OSError as e:
         sys.exit(f"could not read {args.log}: {e}")
+
+    records, claimed = parse(lines)
+    if not records:
+        records, _ = parse(lines, BARE_RE)   # hand-copied excerpts
+
+    notes, status = check_count(len(records), claimed)
 
     if not args.all:
         records = dedupe(records)
@@ -250,13 +336,14 @@ def main():
     if args.json:
         json.dump(records, sys.stdout, indent=2)
         sys.stdout.write("\n")
-        return
+        for n in notes:
+            print(n, file=sys.stderr)
+        sys.exit(status)
 
     if not records:
-        print("No verification errors found in the input.")
-        print("If the run produced errors, check that the log is the one Gobra wrote "
-              "(stderr included) and that positions are printed as <file:line:col>.")
-        return
+        for n in notes:
+            print(n)
+        sys.exit(status)
 
     by_file = {}
     for r in records:
@@ -276,20 +363,29 @@ def main():
 
     total = sum(r["count"] for r in records)
     print(f"\n{total} error(s) at {len(records)} distinct position(s) in {len(by_file)} file(s).")
+    for n in notes:
+        print(f"\nNOTE: {n}")
 
-    kinds = {r["reason_kind"] for r in records}
-    if "permission" in kinds:
+    typecheck = [r for r in records if r["error_kind"] == "typecheck"]
+    verification = [r for r in records if r["error_kind"] != "typecheck"]
+
+    if typecheck:
+        print("\nTYPE-CHECK errors: Gobra stopped before verifying that package. Fix these and re-run; "
+              "verification errors, if there are any, only appear afterwards.")
+    if any(r["reason_kind"] == "permission" for r in records):
         print("\nAt least one failure is a PERMISSION failure. No lemma, assert or reveal "
               "will produce a resource you do not hold — start at SKILL.md §3.11.")
-    if "unclassified" in {r["error_kind"] for r in records}:
+    if any(r["error_kind"] == "unclassified" for r in records):
         print("\nSome messages did not match a known Gobra error. They may come from a newer "
               "Gobra than this script knows about; read them against the tables in SKILL.md §1.")
 
-    print("\nSilicon stops each member at its FIRST failing obligation, so this list is a "
-          "lower bound: fixing one error routinely reveals more. That is not a regression.")
-    print("Before acting on any of it, run the §2 triage: which path it fails on, not a "
-          "timeout, backend at defaults (no exhaleMode(0)/moreJoins(all)/parallelizeBranches), "
-          "property actually true.")
+    if verification:
+        print("\nSilicon stops each member at its FIRST failing obligation, so this list is a "
+              "lower bound: fixing one error routinely reveals more. That is not a regression.")
+        print("Before acting on any of it, run the §2 triage: which path it fails on, not a "
+              "timeout, backend at defaults (no exhaleMode(0)/moreJoins(all)/parallelizeBranches), "
+              "property actually true.")
+    sys.exit(status)
 
 
 if __name__ == "__main__":

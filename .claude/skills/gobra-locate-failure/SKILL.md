@@ -49,13 +49,14 @@ Two rules make the rest work.
 
 ## 1. Read the error before touching anything
 
-Gobra prints each verification error as `<file:line:column>` followed by the
-**error** — which obligation failed — and, on the next line, the **reason** —
-why the backend could not discharge it:
+Gobra logs each verification error as `Error at: <file:line:column>` followed by
+the **error** — which obligation failed — and, on the next line, the **reason** —
+why the backend could not discharge it. This is verbatim from this repository's
+CI, with the timestamp and thread in front of it shortened to `…`:
 
 ```
-<src/pkg/file.go:191:6> Assert might fail.
-Assertion forall k int :: 0 <= k && k < n ==> &s[lo:i][k] == &s[lo+k] might not hold.
+… ERROR viper.gobra.reporting.FileWriterReporter - Error at: <src/internal/bytealg/bytealg.go:240:12> Loop invariant might not be preserved.
+Assertion NoMatchBefore(qs, qsep, i-n+1) might not hold.
 ```
 
 The two lines carry different information and you need both. The error names the
@@ -67,14 +68,23 @@ python3 .claude/skills/gobra-locate-failure/scripts/triage_errors.py gobra-run.l
 ```
 
 The script parses a run's output into one row per error — position, error class,
-reason class, and the first action to try — and deduplicates repeats. Collect
-the log with `--noStreamErrors` so errors arrive grouped per package instead of
-interleaved with progress output.
+reason class, and the first action to try — and deduplicates repeats. It reads
+either layout Gobra produces: errors streamed as they are found, between progress
+lines (the default), or, with `--noStreamErrors`, printed per package at the end
+as `\t<file:line:column> message`. A raw GitHub Actions log works too. It checks
+what it parsed against Gobra's own `Gobra found N errors` line and says so when
+the two differ: an error Gobra prints without a source position has no
+`<file:line:column>`, and shows up only as that difference.
+
+A message of the form `<path>:L:C:error: …` is a **type-check error**: Gobra
+rejected the program before verifying any of it. No proof action applies; fix the
+name, type or syntax first (one bad declaration often produces many of these).
 
 **What the error tells you:**
 
 | Error | Obligation | First action |
 |---|---|---|
+| `<path>:L:C:error: …` | A type-check error: nothing was verified | Fix the program first; no proof action applies |
 | `Assert might fail` | An `assert` you wrote | §3.1, then §3.3 |
 | `Postcondition might not hold` | An `ensures` clause at a return | §3.2 |
 | `Precondition of call ... might not hold` | A callee's `requires` at a call site | §3.2 |
@@ -101,23 +111,47 @@ interleaved with progress output.
 | `Termination measure might not decrease.` | The measure, not the property |
 | `Assertion <e> definitely holds.` | You ran a `refute`: the state is unreachable, or the assertion always holds (§5) |
 
+**Running Silicon yourself.** Some commands below run `silicon` on the Viper file
+Gobra dumps with `--printVpr`. That is not Gobra's Silicon: Gobra starts it with
+options a bare `silicon` lacks, and a result under other options answers a
+question about a different verifier. Two matter most. Gobra passes
+`--exhaleMode=1`; bare Silicon defaults to greedy exhale (`--exhaleMode=0`),
+which can fail obligations Gobra's mode discharges. Gobra passes
+`--assumeInjectivityOnInhale`; without it Silicon checks injectivity on every
+quantified-permission inhale and reports errors Gobra never does. Mirror them:
+
+```bash
+AS_GOBRA="--exhaleMode=1 --assumeInjectivityOnInhale --useOldAxiomatization --assertTimeout 30000"
+```
+
+Use the package's own `assert_timeout` for the last one. The `Gobra Configuration:`
+block at the top of a run shows what Gobra used (`assumeInjectivityOnInhale`,
+`mceMode`, `moreJoins`, `disableNL`, `assertTimeout`, …); add `--moreJoins=…` or
+`--disableNL` if the package sets them. A member that fails under Gobra but
+verifies when run this way has not been reproduced: find the difference before
+probing (§2 Q4).
+
 Two facts about the error *list* that mislead people constantly:
 
-- **Silicon stops a member at its first failing obligation.** The list is a
-  lower bound: fixing one error routinely reveals three more, and that is not a
+- **Silicon stops a member at its first failing obligation.** Gobra does not
+  change Silicon's default (`--numberOfErrorsToReport 1`), so the list is a lower
+  bound: fixing one error routinely reveals three more, and that is not a
   regression. You do not have to peel them off one run at a time — dump the
   Viper program and raise the limit (§2 Q1):
-  `silicon --numberOfErrorsToReport 0 pkg/b.go.chopped0.vpr`.
+  `silicon $AS_GOBRA --numberOfErrorsToReport 0 pkg/b.go.chopped0.vpr`.
 - **A reason mentioning permission is never a missing-fact problem.** Do not
   reach for lemmas and asserts; go to §3.11.
 
 One shortcut is worth trying before any probing when the goal is over concrete
 data: ask the solver for a counterexample. Dump the isolated member
-(`gobra -i pkg/b.go@412 --printVpr`) and run Silicon with
-`--counterexample mapped` on the chopped `.vpr`; failing obligations then come
-back with a partial model. The model is heuristic, incomplete, and phrased in
-encoded Viper names, so read it as a hint about *which values* break the goal —
-often enough to skip the first probes of §3 — never as ground truth.
+(`gobra -i pkg/b.go@412 --printVpr`) and run
+`silicon $AS_GOBRA --counterexample mapped pkg/b.go.chopped0.vpr`; failing
+obligations then come back with a partial model. (Silicon refuses
+`--counterexample` unless the exhale mode is 1, which `$AS_GOBRA` sets; newer
+Silicon also accepts `resolved`, which binds heap resources to AST nodes.) The
+model is heuristic, incomplete, and phrased in encoded Viper names, so read it as
+a hint about *which values* break the goal — often enough to skip the first
+probes of §3 — never as ground truth.
 
 ## 2. Triage: four questions, before any probing
 
@@ -133,14 +167,15 @@ was impossible needs the branch ruled out, not the goal proved.
 
 ```bash
 gobra -i pkg/b.go@412 --printVpr
-silicon --numberOfParallelVerifiers 1 --enableBranchconditionReporting \
+silicon $AS_GOBRA --numberOfParallelVerifiers 1 --enableBranchconditionReporting \
         --numberOfErrorsToReport 0 pkg/b.go.chopped0.vpr
 ```
 
-`--enableBranchconditionReporting` attaches the branch conditions to each error.
-`--numberOfErrorsToReport 0` lifts Silicon's default of stopping a member at its
-first failure, so you see the whole set at once instead of peeling them off one
-run at a time — worth doing before you invest in any single one.
+`$AS_GOBRA` is the option set defined in §1 that makes Silicon behave as it does
+under Gobra. `--enableBranchconditionReporting` attaches the branch conditions to
+each error. `--numberOfErrorsToReport 0` lifts Silicon's default of stopping a
+member at its first failure, so you see the whole set at once instead of peeling
+them off one run at a time — worth doing before you invest in any single one.
 
 **What this question is not.** It is tempting to probe the failing position with
 `assert false` to check the context is not inconsistent. That check is worth
@@ -572,7 +607,7 @@ the hypothesis cheaply and the lemma to settle it.
 A trigger diagnosis sends you to `gobra-debug-perf`'s trigger section: Gobra
 does not run Viper's consistency check, so a quantifier can carry a pattern
 Silicon rejects with no diagnostic anywhere in the output. Confirm with
-`--printVpr` plus a direct Silicon run, and fix with the renaming idiom in
+`--printVpr` plus a direct Silicon run (with `$AS_GOBRA`, §1), and fix with the renaming idiom in
 `gobra-improve-perf` §5b. The same probe run *inside* the quantifier's scope
 distinguishes "no trigger fires" from "the fact was never established".
 

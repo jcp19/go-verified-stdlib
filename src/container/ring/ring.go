@@ -278,36 +278,12 @@ func (r *Ring) Link(s *Ring /*@, ghost rs seq[*Ring], ghost vs seq[any], ghost v
 		//@ 	LemmaDistinct(rs)
 		//@ 	LemmaDistinct(ss)
 		//@ } else {
+		//@ 	// The cut is done before the writes, by cutSplit: the footprint arrives already
+		//@ 	// divided into the two rings Link leaves behind, each with its own facts, so that
+		//@ 	// neither the writes nor the folds after them reason about rs as a whole.
 		//@ 	assert rs == seq[*Ring]{r} ++ us ++ ks
 		//@ 	assert vs == seq[any]{v0} ++ uvs ++ kvs
-		//@ 	cutRead(rs, r, us, ks)
-		//@ 	cutRead(crs, r, seq[*Ring]{}, ks)
-		//@ 	cutReadV(vs, v0, uvs, kvs)
-		//@ 	cutReadV(cvs, v0, seq[any]{}, kvs)
-		//@ 	ghost if len(us) == 0 && len(ks) == 0 {
-		//@ 		unfold Mem(rs, vs)
-		//@ 		cutSets(rs, r, us, ks)
-		//@ 	} else if len(us) == 0 {
-		//@ 		unfold Mem(rs, vs)
-		//@ 		cutSets(rs, r, us, ks)
-		//@ 		LemmaDistinct(rs)
-		//@ 		idxEq(rs, 0, 1)
-		//@ 	} else if len(ks) == 0 {
-		//@ 		unfold Mem(rs, vs)
-		//@ 		cutSets(rs, r, us, ks)
-		//@ 		LemmaDistinct(rs)
-		//@ 		idxEq(rs, 0, 1)
-		//@ 		idxEq(rs, 0, len(us))
-		//@ 	} else {
-		//@ 		unfold Mem(rs, vs)
-		//@ 		cutSets(rs, r, us, ks)
-		//@ 		LemmaDistinct(rs)
-		//@ 		idxEq(rs, 0, 1)
-		//@ 		idxEq(rs, 0, len(us))
-		//@ 		idxEq(rs, 0, 1+len(us))
-		//@ 		idxEq(rs, 1, 1+len(us))
-		//@ 		idxEq(rs, len(us), 1+len(us))
-		//@ 	}
+		//@ 	cutSplit(rs, vs, r, v0, us, uvs, ks, kvs, crs, cvs)
 		//@ }
 		// Note: Cannot use multiple assignment because
 		// evaluation order of LHS is not specified.

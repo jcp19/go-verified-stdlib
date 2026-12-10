@@ -167,14 +167,17 @@ client-visible behaviour depends on it.
   at once (an element of both would carry `acc` twice); `spliceRead` and
   `cutRead` say what the merged or cut sequences are, by position;
   `spliceSets` and `cutSets` do the set algebra.
-- **`Link`'s four pointer writes run inside an `outline` block.** An outline
-  is verified against its own contract in a clean context, so the surgery does
-  not see what `Next` and `Prev` left behind on the way there. Assembled
-  inline, the same proof took 1245 s and failed; with the outline it verifies,
-  in about 110 s of solver time, nearly all of it the same-ring case. Inside it, the same-ring branch is split
-  by the shape of the cut (`us` or `ks` empty or not), and each branch does its
-  own `unfold`: Silicon rejoins branches that only call pure lemmas, and a
-  rejoined branch loses the shape it was split on.
+- **`Link`'s four pointer writes run inside an `outline` block,** which is
+  verified against its own contract in a clean context, so the surgery does
+  not see what `Next` and `Prev` left behind on the way there.
+- **The same-ring cut happens in a lemma, before the writes.** `cutSplit`
+  consumes `Mem(rs, vs)` and returns the footprint already divided into the
+  two rings `Link` leaves behind, each with its own values, membership and the
+  links the writes leave alone. Each ring then folds from its own facts, with
+  no index mapping back into `rs`. Doing the cut inside the outline instead put
+  every quantifier of the cut into the context of each field write; on Gobra
+  master that made Z3 diverge. With the lemma, the outline verifies in about
+  17 s on its own, and the package in under 30 s.
 - **`Unlink` is `Link` with `s` n+1 elements ahead.** Its contract counts in
   `u = Wrap(n, len(rs))`, the `n % r.Len()` of its doc comment: `rs[1:1+u]` is
   the removed subring and `r` keeps the rest. `wrapSucc` relates the position
@@ -183,7 +186,8 @@ client-visible behaviour depends on it.
   are invisible outside the predicate, which makes *any* contract mentioning
   `rs` and `vs` together ill-formed for a client. The getter is what keeps the
   abstraction usable from another package.
-- **`Do` uses a closure specification.** `Visitor` is a ghost interface with a
+- **`Do` uses a closure specification,** declared with `spec`. It is not
+  ghost: it specifies the client's real function. `Visitor` is a ghost interface with a
   predicate `Seen(calls)` — the client's invariant after `f` has been applied
   to exactly `calls` — and a pure `Accepts(v)`. `Accepts` is what lets a
   *partial* closure be passed: the summing closure in `ring_test.go` asserts
@@ -254,8 +258,13 @@ on purpose (it closes impossible branches of the `%` proofs). There is no
 java -jar gobra.jar --config <repo>/src/container/ring
 ```
 
-(Requires Z3 on `Z3_EXE`.) The package and its tests verify in about 6 minutes
+(Requires Z3 on `Z3_EXE`.) This targets Gobra master
+(viperproject/gobra@5cfa86d6). The package and its tests verify in about 27 s
 on 4 local cores with Z3 4.16.0, the version the CI image ships, with
-`assert_timeout` at 5 s; the CI runner takes about 2 minutes. Nearly all of it
-is `Link`'s same-ring case, and `gobra-status.md` records where in it the time
-goes. See `../../gobra/TOOLCHAIN.md` for why the Z3 version matters here.
+`assert_timeout` at 5 s. See `../../gobra/TOOLCHAIN.md` for why the Z3 version
+matters here.
+
+On that Gobra, the command-line tool hangs on this package because of a bug in
+its statistics collector that any closure spec triggers; `gobra-status.md`
+("Gobra version") describes it and the one-case fix used to obtain these
+results.

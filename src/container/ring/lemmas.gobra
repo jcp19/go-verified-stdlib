@@ -330,6 +330,7 @@ ensures   (rs[i] == rs[j]) == (i == j)
 decreases
 func idxEq(rs seq[*Ring], i int, j int) {}
 
+
 // cardSplit and cardJoin: a full element set splits into two full, disjoint
 // halves, and two such halves join back into a full one.
 ghost
@@ -476,6 +477,110 @@ func cutSets(rs seq[*Ring], x *Ring, us seq[*Ring], ks seq[*Ring]) {
 	LemmaElemSetConcat(xs, ks)
 	assert x elem ElemSet(xs)
 	cardJoin(xs, ks)
+}
+
+// keptRead: where the kept elements crs = x ++ ks sit in rs, triggered on crs
+// itself. cutRead maps the other way, from ks, so a fact about some crs[t]
+// would otherwise reach rs only through set membership.
+ghost
+requires  rs == seq[*Ring]{x} ++ us ++ ks && crs == seq[*Ring]{x} ++ ks
+ensures   forall t int :: {crs[t]} 1 <= t && t < len(crs) ==> crs[t] == rs[t+len(us)]
+decreases
+func keptRead(rs seq[*Ring], crs seq[*Ring], x *Ring, us seq[*Ring], ks seq[*Ring]) {}
+
+// keptReadV is keptRead on the values.
+ghost
+requires  vs == seq[any]{v} ++ uvs ++ kvs && cvs == seq[any]{v} ++ kvs
+ensures   forall t int :: {cvs[t]} 1 <= t && t < len(cvs) ==> cvs[t] === vs[t+len(uvs)]
+decreases
+func keptReadV(vs seq[any], cvs seq[any], v any, uvs seq[any], kvs seq[any]) {}
+
+// notKept: no unlinked element is kept, stated pointwise. cutSplit gives up the
+// kept part's permissions before it states the unlinked part's links, and each
+// of those reads needs this for an arbitrary us[i]; derived from the set
+// disjointness there, it is a fresh set-theoretic argument at every read.
+ghost
+requires  ElemSet(crs) intersection ElemSet(us) == set[*Ring]{}
+ensures   forall i int :: {us[i]} 0 <= i && i < len(us) ==> !(us[i] elem ElemSet(crs))
+decreases
+func notKept(crs seq[*Ring], us seq[*Ring]) {
+	assert forall i int :: {us[i]} 0 <= i && i < len(us) ==> us[i] elem ElemSet(us)
+}
+
+// cutFacts: every fact about the cut that does not mention the heap. It is
+// cutSplit's pure half, kept apart so that LemmaDistinct's pairwise quantifier
+// over rs, which the distinctness facts below are derived from, stays out of
+// cutSplit's context.
+ghost
+requires  rs == seq[*Ring]{x} ++ us ++ ks && crs == seq[*Ring]{x} ++ ks
+requires  len(ElemSet(rs)) == len(rs)
+ensures   len(rs) == 1 + len(us) + len(ks) && len(crs) == 1 + len(ks) && crs[0] == x && rs[0] == x
+ensures   forall t int :: {crs[t]} 1 <= t && t < len(crs) ==> crs[t] == rs[t+len(us)]
+ensures   forall t int :: {us[t]} 0 <= t && t < len(us) ==> us[t] == rs[t+1]
+ensures   len(us) > 0 ==> us[0] == rs[1] && us[len(us)-1] == rs[len(us)]
+ensures   len(ks) > 0 ==> crs[1] == ks[0] && ks[0] == rs[1+len(us)]
+ensures   len(ElemSet(crs)) == len(crs) && len(ElemSet(us)) == len(us)
+ensures   ElemSet(rs) == ElemSet(crs) union ElemSet(us)
+ensures   ElemSet(crs) intersection ElemSet(us) == set[*Ring]{}
+ensures   forall i int :: {us[i]} 0 <= i && i < len(us) ==> !(us[i] elem ElemSet(crs))
+ensures   forall i int :: {crs[i]} 1 <= i && i < len(crs) ==> crs[i] != x
+ensures   forall i int :: {crs[i]} 2 <= i && i < len(crs) ==> crs[i] != crs[1]
+ensures   forall i int :: {us[i]} 1 <= i && i < len(us) ==> us[i] != us[0]
+ensures   forall i int :: {us[i]} 0 <= i && i < len(us)-1 ==> us[i] != us[len(us)-1]
+decreases
+func cutFacts(rs seq[*Ring], x *Ring, us seq[*Ring], ks seq[*Ring], crs seq[*Ring]) {
+	cutRead(rs, x, us, ks)
+	keptRead(rs, crs, x, us, ks)
+	cutSets(rs, x, us, ks)
+	notKept(crs, us)
+	LemmaDistinct(rs)
+}
+
+// cutSplit opens the ring rs = x ++ us ++ ks for Link's same-ring case and
+// hands its footprint back already divided into the two rings Link leaves
+// behind: crs = x ++ ks, which x keeps, and us, which Link unlinks. Each part
+// comes with its own values, membership and links, stated over that part, so
+// that after Link's four writes each ring folds from its own facts alone, with
+// no index mapping back into rs.
+//
+// The links listed are exactly those Link's writes leave alone: x.next,
+// crs[1].prev, us[0].prev and the last us.next are about to be overwritten.
+// The distinctness facts are the ones the folds need to know that a write did
+// not touch a link they read.
+ghost
+requires  rs == seq[*Ring]{x} ++ us ++ ks && vs == seq[any]{v} ++ uvs ++ kvs && len(us) == len(uvs)
+requires  crs == seq[*Ring]{x} ++ ks && cvs == seq[any]{v} ++ kvs
+requires  Mem(rs, vs) && IsInit(rs, vs)
+ensures   len(crs) == len(cvs) && crs[0] == x
+ensures   len(us) > 0 ==> us[0] == rs[1] && us[len(us)-1] == rs[len(us)]
+ensures   len(ks) > 0 ==> crs[1] == ks[0] && ks[0] == rs[1+len(us)]
+ensures   len(ElemSet(crs)) == len(crs) && len(ElemSet(us)) == len(us)
+ensures   ElemSet(crs) intersection ElemSet(us) == set[*Ring]{}
+ensures   forall i int :: {crs[i]} 0 <= i && i < len(crs) ==> crs[i] elem ElemSet(crs)
+ensures   forall i int :: {us[i]} 0 <= i && i < len(us) ==> us[i] elem ElemSet(us)
+ensures   forall p *Ring :: {p.next} p elem ElemSet(crs) ==> acc(&p.next)
+ensures   forall p *Ring :: {p.prev} p elem ElemSet(crs) ==> acc(&p.prev)
+ensures   forall p *Ring :: {p.Value} p elem ElemSet(crs) ==> acc(&p.Value)
+ensures   forall p *Ring :: {p.next} p elem ElemSet(us) ==> acc(&p.next)
+ensures   forall p *Ring :: {p.prev} p elem ElemSet(us) ==> acc(&p.prev)
+ensures   forall p *Ring :: {p.Value} p elem ElemSet(us) ==> acc(&p.Value)
+ensures   forall i int :: {crs[i]} 0 <= i && i < len(crs) ==> crs[i] != nil && crs[i].Value === cvs[i]
+ensures   forall i int :: {us[i]} 0 <= i && i < len(us) ==> us[i] != nil && us[i].Value === uvs[i]
+ensures   forall i int :: {crs[i].next} 1 <= i && i < len(crs)-1 ==> crs[i].next == crs[i+1]
+ensures   forall i int :: {crs[i].prev} 1 < i && i < len(crs) ==> crs[i].prev == crs[i-1]
+ensures   len(ks) > 0 ==> crs[len(crs)-1].next == x && x.prev == crs[len(crs)-1]
+ensures   forall i int :: {us[i].next} 0 <= i && i < len(us)-1 ==> us[i].next == us[i+1]
+ensures   forall i int :: {us[i].prev} 0 < i && i < len(us) ==> us[i].prev == us[i-1]
+ensures   forall i int :: {crs[i]} 1 <= i && i < len(crs) ==> crs[i] != x
+ensures   forall i int :: {crs[i]} 2 <= i && i < len(crs) ==> crs[i] != crs[1]
+ensures   forall i int :: {us[i]} 1 <= i && i < len(us) ==> us[i] != us[0]
+ensures   forall i int :: {us[i]} 0 <= i && i < len(us)-1 ==> us[i] != us[len(us)-1]
+decreases
+func cutSplit(rs seq[*Ring], vs seq[any], x *Ring, v any, us seq[*Ring], uvs seq[any], ks seq[*Ring], kvs seq[any], crs seq[*Ring], cvs seq[any]) {
+	unfold Mem(rs, vs)
+	cutFacts(rs, x, us, ks, crs)
+	cutReadV(vs, v, uvs, kvs)
+	keptReadV(vs, cvs, v, uvs, kvs)
 }
 
 // ---------------------------------------------------------------------------

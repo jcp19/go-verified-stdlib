@@ -29,7 +29,7 @@ jobs:
       # the two packages after it are never even attempted, and a PR touching
       # only those gets no signal about its own work.
       #
-      # Runtimes, for judging the 1h timeout: sort ~10s, container/ring ~2min,
+      # Runtimes, for judging the 1h timeout: sort ~10s, container/ring ~30s,
       # container/list ~4min, internal/bytealg ~21min, nearly all of the last
       # in IndexRabinKarpBytes. See src/internal/bytealg/GOBRA.md.
       - name: Verify package sort
@@ -39,13 +39,17 @@ jobs:
           timeout: 1h
 
       # container/ring is fully verified, Link's same-ring case and Unlink
-      # included; see src/container/ring/gobra-status.md.
+      # included; see src/container/ring/gobra-status.md. On the current Gobra
+      # image this step hangs until the timeout, because of a Gobra bug that any
+      # closure spec triggers ("Gobra version" in gobra-status.md).
       - name: Verify package container/ring
         if: ${{ !cancelled() }}
         uses: viperproject/gobra-action@main
         with:
           configFile: 'src/container/ring'
-          timeout: 1h
+          # ~30s when it works; the hang described above would otherwise hold
+          # the runner for the full hour.
+          timeout: 15m
 
       - name: Verify package container/list
         if: ${{ !cancelled() }}

@@ -8,6 +8,10 @@ annotation, no `requires false`, and no `assume` anywhere on its path.
 cases of `Link` and, through it, `Unlink`. There is no `trusted` member and no
 `assume` anywhere in the package or its tests.
 
+This targets Gobra `master` at viperproject/gobra@5cfa86d6 (December 2026), with
+Z3 4.16.0. See "Gobra version" below for what that took, and for a Gobra bug
+that currently makes the command-line tool hang on this package.
+
 ## Members of the package
 
 | Member | State | Notes |
@@ -33,7 +37,7 @@ cases of `Link` and, through it, `Unlink`. There is no `trusted` member and no
 | `mulStep`, `mulSucc`, `linContra`, `divUnique`, `divIdentity`, `modUnique`, `modShift`, `modPred`, `modSucc` | lemmas.gobra | verified |
 | `LemmaElemSetConcat`, `LemmaElemSetSingle`, `LemmaElemSetCard`, `LemmaDistinct`, `LemmaNotElem`, `LemmaDistinctCard`, `LemmaElemSetOnly`, `idxEq`, `cardSplit`, `cardJoin` | lemmas.gobra | verified |
 | `memDisjoint`, `spliceSets`, `spliceRead`, `spliceReadV` | lemmas.gobra | verified |
-| `cutRead`, `cutReadV`, `cutSets` | lemmas.gobra | verified |
+| `cutRead`, `cutReadV`, `keptRead`, `keptReadV`, `cutSets`, `notKept`, `cutFacts`, `cutSplit` | lemmas.gobra | verified |
 | `LemmaRotate`, `rotSets`, `rotRead`, `rotReadV` | lemmas.gobra | verified |
 
 `Mem`, `ElemSet`, `IsInit`, `Size`, `Wrap`, `Visitor`, `VisitSpec` and the
@@ -47,9 +51,8 @@ Two of them deserve a word, because an empty body or an unsatisfiable
 precondition is exactly what this file exists to flag:
 
 - `VisitSpec` has no body. That is the closure-specification idiom, not an
-  assumption: it is never called, it only states the contract that
-  `proof cl implements VisitSpec{...}` has to discharge. Gobra's own regression
-  suite writes closure specs the same way.
+  assumption: it is declared with `spec`, is never called, and only states the
+  contract that `proof cl implements VisitSpec{...}` has to discharge.
 - `linContra`'s precondition is unsatisfiable by design. It closes branches
   that cannot happen (see the periodicity notes below) and is the one member
   the vacuity sweep is expected to pass.
@@ -117,12 +120,20 @@ at `s` (or `s == r` when `ks` is empty):
 
 The four pointer writes run inside an `outline` block. An outline is verified
 against its own contract in a clean context, so the surgery does not see the
-state `Next` and `Prev` leave behind on the way there. Assembled inline, the
-same proof took 1245 s and failed; with the outline it verifies, and the
-outline is where the time goes (see Performance). Gobra encodes an outline as a
-Viper method of its own, which matters when isolating it: `-i ring.go@<line>`
-on `Link`'s signature verifies `Link` *without* its outline, and the outline
-has to be targeted by a line inside it.
+state `Next` and `Prev` leave behind on the way there. Gobra encodes an outline
+as a Viper method of its own, which matters when isolating it: `-i
+ring.go@<line>` on `Link`'s signature verifies `Link` *without* its outline,
+and the outline has to be targeted by a line inside it.
+
+For the same-ring case, the cut itself happens before the writes, in a lemma:
+`cutSplit` consumes `Mem(rs, vs)` and returns the footprint already divided into
+the two rings `Link` leaves behind, `crs = r ++ ks` and `us`, each with its own
+values, membership and links. It states only the links the four writes leave
+alone, plus the few distinctness facts the folds need to know a write did not
+touch a link they read. After the writes, each ring folds from its own facts,
+with no index mapping back into `rs`. `cutFacts` is the lemma's heap-free half;
+it keeps `LemmaDistinct`'s pairwise quantifier over `rs` out of `cutSplit`'s
+context. See "Performance" for why the proof is shaped this way.
 
 `Unlink(n)` is `Link` with `s = r.Move(n+1)`. Its contract counts in
 `u = Wrap(n, len(rs))`, the `n % r.Len()` of its doc comment: `rs[1:1+u]` is
@@ -192,38 +203,42 @@ measured on Z3 4.16:
 Every member with a body and every test function was rechecked for vacuity by
 placing `assert false` first in its body and confirming that Gobra reports an
 error; the only expected exception is `linContra`, whose precondition is false
-on purpose. The same was done for each of the five branches inside `Link`'s
-outline (the different-ring case and the four shapes of the cut), targeting
-the outline itself: every branch is reachable.
+on purpose. The same was done for both branches inside `Link`'s outline (the
+different-ring case and the cut), targeting the outline itself: both are
+reachable.
 
 ## Performance
 
-The package and its tests verify in about 6 minutes on 4 local cores with
-Z3 4.16.0; the CI runner takes about 2 minutes for the step. `Link` is almost
-all of it — 332 s of the 371 s summed over members in the last local run —
-and almost all of `Link` is the outline's same-ring branch with both `us` and
-`ks` non-empty. Measured with Silicon alone, one verifier, on the whole
-package's Viper program:
+The package and its tests verify in about 27 s on 4 local cores with Z3 4.16.0
+(four consecutive runs: 25 to 28 s), with `assert_timeout` at 5 s. No member
+takes more than 5 s; `Link` is the slowest at about 4.5 s.
 
-| What | Time |
-| --- | --- |
-| `Link` without its outline | 14 s |
-| The outline, all cases | 96 s |
-| The outline, different-ring case only | 15 s |
-| The outline, without the general same-ring case | 23 s |
+That is the result of restructuring `Link`'s same-ring case for Gobra master,
+where the earlier proof no longer went through. The earlier version did the cut
+inside the outline: one unfolded `Mem(rs, vs)`, the index mappings between `rs`
+and its parts, the set algebra of the cut and `LemmaDistinct`'s pairwise
+quantifier were all live at the four field writes and at the folds after them.
+On the Gobra of October that took about 6 minutes, almost all of it in that
+branch. On Gobra master it failed at the third write, and run alone it made Z3
+diverge (5.4 GB, no result after 25 minutes even with a 60 s query budget).
+Two intermediate attempts confirmed that the cost was the context, not one
+missing fact: keeping only the mappings out of the writes' context moved the
+failure to a fold, and keeping only the set algebra out of it diverged.
 
-So the outline's cost is concentrated in one branch, and the time measured
-for it moves with its surroundings — the package run's 332 s for `Link`, on 4
-cores verifying members in parallel, is three times the 110 s Silicon alone
-needs for the same two Viper methods. That is the signature of solver search
-order and load rather than of a missing fact, and it means the general cut case runs well
-inside the 5 s `assert_timeout` on a quiet machine but nearer it on a loaded
-one. It is also not perfectly repeatable: while checking the outline's
-branches for reachability, two runs of an unchanged input hung for minutes
-where a rerun finished in 27 s. If it ever reports a spurious failure, that branch is where to look
-first: its preparation (`cutSets`, `LemmaDistinct` and the five `idxEq`
-calls) could move into a lemma with an explicit contract, the way `cutSets`
-already took the set algebra out.
+What fixed it is moving the cut out of the outline into lemmas with explicit
+contracts (`cutSplit`, `cutFacts`), each verified once in its own small
+context, and stating each fact in the direction its consumer needs it:
+`keptRead` and `keptReadV` map the kept ring back into `rs` triggered on the
+kept ring itself (the existing `cutRead` maps only from `ks`), and `notKept`
+states pointwise that no unlinked element is kept, instead of leaving it to set
+reasoning at every read. Measured on Gobra master:
+
+| What | Before | After |
+| --- | --- | --- |
+| Whole package | 1 error, about 2 min | 0 errors, 25 to 28 s |
+| `Link`'s outline, run alone | diverges | 17 s |
+| `cutSplit`, run alone | (did not exist) | 15 s |
+| `cutFacts`, run alone | (did not exist) | 18 s |
 
 ## Proof stability in New
 
@@ -234,6 +249,41 @@ reproducible here, and the most likely explanation is machine load: with
 rather than as a timeout. The invariant was hardened anyway: Silicon consumes
 loop-invariant conjuncts left to right, so distinctness — which the injectivity
 check needs — is listed before the quantified permission rather than after it.
+
+## Gobra version
+
+Moving to Gobra master (viperproject/gobra@5cfa86d6) took two changes besides
+the `Link` restructuring above:
+
+- **`VisitSpec` is declared with `spec`.** Gobra master (#1115) requires a
+  closure specification to be declared with `spec` rather than `func`.
+- **`VisitSpec` is no longer `ghost`.** Gobra master rejects a ghost closure
+  spec implemented by a closure that is neither ghost nor pure. The function
+  `Do` is given is the client's real code, the summing closure of the tests
+  for one, so the spec was never ghost; only its `vis` and `prev` parameters
+  are.
+
+**Known Gobra bug: the command-line tool hangs on this package.** On Gobra
+master, any `spec` declaration makes the command-line tool hang after a stack
+overflow in `StatsCollector.getMemberInformation`. It has no case for the
+closure-spec declaration node, which is its own code root, so its fallback case
+recurses on the same node forever. Gobra's own regression test
+`regressions/issues/000878.gobra` hangs the same way from the command line;
+Gobra's CI does not exercise that code. The results in this file were obtained
+with a local Gobra build that adds the missing case:
+
+```scala
+case p: PClosureSpecDecl =>
+  GobraMemberInfo(pkgId, pkgName, p.id.name, formatArgs(p.args), FunctionDeclaration,
+    hasSpecification = hasFormalSpec(p.spec),
+    isTrusted = p.spec.isTrusted,
+    isAbstractAndNotImported = false,
+    isImported,
+    isBuiltIn)
+```
+
+Until Gobra master carries a fix, the CI step for this package hangs until the
+job's timeout.
 
 ## Scope
 

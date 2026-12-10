@@ -160,8 +160,9 @@ type Visitor interface {
 
 // VisitSpec is the closure specification of the function passed to Do: one
 // call extends the sequence of values already seen by the value it is given.
-ghost
+// It is not ghost: it specifies the client's actual function, which Do calls
+// on every value of the ring; only the visitor and the trace are ghost.
 requires  vis != nil && vis.Seen(prev) && vis.Accepts(v)
 ensures   vis.Seen(prev ++ seq[any]{v})
 decreases
-func VisitSpec(ghost vis Visitor, ghost prev seq[any], v any)
+spec VisitSpec(ghost vis Visitor, ghost prev seq[any], v any)

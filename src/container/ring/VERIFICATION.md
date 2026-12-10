@@ -259,12 +259,12 @@ java -jar gobra.jar --config <repo>/src/container/ring
 ```
 
 (Requires Z3 on `Z3_EXE`.) This targets Gobra master
-(viperproject/gobra@5cfa86d6). The package and its tests verify in about 27 s
+(viperproject/gobra@eba3d1c). The package and its tests verify in about 27 s
 on 4 local cores with Z3 4.16.0, the version the CI image ships, with
 `assert_timeout` at 5 s. See `../../gobra/TOOLCHAIN.md` for why the Z3 version
 matters here.
 
 On that Gobra, the command-line tool hangs on this package because of a bug in
-its statistics collector that any closure spec triggers; `gobra-status.md`
-("Gobra version") describes it and the one-case fix used to obtain these
-results.
+its statistics collector that any closure spec triggers. `gobra-status.md`
+("Gobra version") describes it, and the one-case fix that these results, and
+CI, use until Gobra master has one.

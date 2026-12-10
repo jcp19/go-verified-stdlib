@@ -83,7 +83,7 @@ dividends and proves periodicity by quotient uniqueness, passing the products
 to its last step as plain values; see `../container/ring/gobra-status.md`.
 Its ownership is now set-keyed and per field, the shape that fixed
 `container/list` here, though for a different reason: it is what made
-`Link`'s same-ring cut provable. On Gobra master (viperproject/gobra@5cfa86d6)
+`Link`'s same-ring cut provable. On Gobra master (viperproject/gobra@eba3d1c)
 the package verifies in about 30 s locally.
 
 On the whole package the divergence is not merely slow. `move` and `remove`

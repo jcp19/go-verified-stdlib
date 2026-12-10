@@ -39,16 +39,56 @@ jobs:
           timeout: 1h
 
       # container/ring is fully verified, Link's same-ring case and Unlink
-      # included; see src/container/ring/gobra-status.md. On the current Gobra
-      # image this step hangs until the timeout, because of a Gobra bug that any
-      # closure spec triggers ("Gobra version" in gobra-status.md).
+      # included; see src/container/ring/gobra-status.md.
+      #
+      # The published Gobra image hangs on this package: any closure spec sends
+      # Gobra's statistics collector into an infinite recursion ("Gobra version"
+      # in gobra-status.md). Until the image carries a fix, the package is
+      # verified with an image built here from Gobra master, with the same
+      # Dockerfile Gobra's own CI uses for the published one, and with
+      # .github/gobra/closure-spec-stats.patch applied while master still lacks
+      # the fix. Once master has it, nothing is applied and the image is master
+      # as published; these four steps can then go back to gobra-action alone.
+      - name: Check out Gobra master for container/ring
+        if: ${{ !cancelled() }}
+        run: |
+          git clone --depth 1 --recurse-submodules --shallow-submodules \
+            https://github.com/viperproject/gobra "$RUNNER_TEMP/gobra"
+          cd "$RUNNER_TEMP/gobra"
+          echo "Gobra master: $(git log -1 --format='%h %s')"
+          if grep -q 'case p: PClosureSpecDecl' src/main/scala/viper/gobra/reporting/StatsCollector.scala; then
+            echo "Gobra master already handles closure specs in StatsCollector; no patch applied."
+          else
+            git apply "$GITHUB_WORKSPACE/.github/gobra/closure-spec-stats.patch"
+            echo "Applied .github/gobra/closure-spec-stats.patch."
+          fi
+
+      - name: Set up Docker Buildx
+        if: ${{ !cancelled() }}
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build the Gobra image for container/ring
+        if: ${{ !cancelled() }}
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ runner.temp }}/gobra
+          file: ${{ runner.temp }}/gobra/workflow-container/Dockerfile
+          # make the image available to gobra-action, which builds FROM it
+          load: true
+          tags: gobra-ring:latest
+          # rebuilds only the layers whose inputs changed since the last run
+          cache-from: type=gha,scope=gobra-ring
+          cache-to: type=gha,scope=gobra-ring,mode=max
+
       - name: Verify package container/ring
         if: ${{ !cancelled() }}
         uses: viperproject/gobra-action@main
         with:
           configFile: 'src/container/ring'
-          # ~30s when it works; the hang described above would otherwise hold
-          # the runner for the full hour.
+          imageName: gobra-ring
+          imageVersion: latest
+          # ~30s; a hang like the one above would otherwise hold the runner
+          # for the full hour.
           timeout: 15m
 
       - name: Verify package container/list

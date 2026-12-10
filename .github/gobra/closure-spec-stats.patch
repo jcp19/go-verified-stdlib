@@ -1,0 +1,29 @@
+diff --git a/src/main/scala/viper/gobra/reporting/StatsCollector.scala b/src/main/scala/viper/gobra/reporting/StatsCollector.scala
+--- a/src/main/scala/viper/gobra/reporting/StatsCollector.scala
++++ b/src/main/scala/viper/gobra/reporting/StatsCollector.scala
+@@ -8,7 +8,7 @@ package viper.gobra.reporting
+ 
+ import org.apache.commons.io.FileUtils
+ import org.bitbucket.inkytonik.kiama.relation.NodeNotInTreeException
+-import viper.gobra.ast.frontend.{PClosureDecl, PDomainType, PExpression, PFPredicateDecl, PFunctionDecl, PFunctionSpec, PMPredicateDecl, PMPredicateSig, PMethodDecl, PMethodImplementationProof, PMethodSig, PNode, PPackage, PParameter, PPredConstructor, PProgram}
++import viper.gobra.ast.frontend.{PClosureDecl, PClosureSpecDecl, PDomainType, PExpression, PFPredicateDecl, PFunctionDecl, PFunctionSpec, PMPredicateDecl, PMPredicateSig, PMethodDecl, PMethodImplementationProof, PMethodSig, PNode, PPackage, PParameter, PPredConstructor, PProgram}
+ import viper.gobra.ast.internal.BuiltInMember
+ import viper.gobra.frontend.Config
+ import viper.gobra.frontend.info.{Info, TypeInfo}
+@@ -376,6 +376,16 @@ case class StatsCollector(reporter: GobraReporter) extends GobraReporter {
+           isAbstractAndNotImported = false,
+           isImported = isImported,
+           isBuiltIn = isBuiltIn)
++      // A closure spec (#1115) is its own code root, so without this case the
++      // fallback below recurses on it forever. It is recorded like a function declaration; it
++      // never has a body, so it does not count as abstract.
++      case p: PClosureSpecDecl =>
++        GobraMemberInfo(pkgId, pkgName, p.id.name, formatArgs(p.args), FunctionDeclaration,
++          hasSpecification = hasFormalSpec(p.spec),
++          isTrusted = p.spec.isTrusted,
++          isAbstractAndNotImported = false,
++          isImported,
++          isBuiltIn)
+       // Consider the enclosing function, for closure declarations
+       case p: PClosureDecl => getMemberInformation(nodeTypeInfo.enclosingFunctionOrMethod(p).get, typeInfo, viperMember)
+       // Fallback to the node's code root if we can't match the node

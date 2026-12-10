@@ -8,7 +8,7 @@ annotation, no `requires false`, and no `assume` anywhere on its path.
 cases of `Link` and, through it, `Unlink`. There is no `trusted` member and no
 `assume` anywhere in the package or its tests.
 
-This targets Gobra `master` at viperproject/gobra@5cfa86d6 (December 2026), with
+This targets Gobra `master` at viperproject/gobra@eba3d1c (December 2026), with
 Z3 4.16.0. See "Gobra version" below for what that took, and for a Gobra bug
 that currently makes the command-line tool hang on this package.
 
@@ -252,7 +252,7 @@ check needs — is listed before the quantified permission rather than after it.
 
 ## Gobra version
 
-Moving to Gobra master (viperproject/gobra@5cfa86d6) took two changes besides
+Moving to Gobra master (viperproject/gobra@eba3d1c) took two changes besides
 the `Link` restructuring above:
 
 - **`VisitSpec` is declared with `spec`.** Gobra master (#1115) requires a
@@ -282,8 +282,12 @@ case p: PClosureSpecDecl =>
     isBuiltIn)
 ```
 
-Until Gobra master carries a fix, the CI step for this package hangs until the
-job's timeout.
+CI works around it the same way. For this package only, the workflow builds a
+Gobra image from Gobra master with the same Dockerfile Gobra's own CI uses for
+the published image, applies `.github/gobra/closure-spec-stats.patch` (exactly
+the case above) while master still lacks the fix, and runs gobra-action on that
+image. Once master has the fix, the check finds it and applies nothing, and the
+image is Gobra master as published.
 
 ## Scope
 
